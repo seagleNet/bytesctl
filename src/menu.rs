@@ -708,7 +708,16 @@ pub fn print(menu: &Menu, today: NaiveDate, opts: &PrintOptions) {
 
 fn print_regulars(menu: &Menu, width: usize) {
     println!("\nKeine Lust aufs Menü?");
-    for sec in &menu.regulars {
+    for (i, sec) in menu.regulars.iter().enumerate() {
+        // Toppings are add-ons for the section before them (the bowls): nest them there.
+        if i > 0 && sec.title.to_lowercase().starts_with("topping") {
+            println!("  {}:", sec.title);
+            for item in &sec.items {
+                let price = item.price.as_ref().map(|p| format!("+{p}"));
+                print_line(&format!("  {}", item.name), price.as_deref(), width);
+            }
+            continue;
+        }
         let items: Vec<Item> = sec
             .items
             .iter()
