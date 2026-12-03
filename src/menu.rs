@@ -643,13 +643,90 @@ fn parse_regulars(rows: &[&Row], page_width: f64) -> Vec<Section> {
 pub struct PrintOptions {
     pub today_only: bool,
     pub all: bool,
+    /// Use ANSI colors and bold/italic text.
+    pub color: bool,
+}
+
+/// ANSI text styles, or plain text when colors are off.
+#[derive(Clone, Copy)]
+struct Style {
+    on: bool,
+}
+
+impl Style {
+    fn paint(self, code: &str, s: &str) -> String {
+        if self.on && !s.is_empty() {
+            format!("\x1b[{code}m{s}\x1b[0m")
+        } else {
+            s.to_string()
+        }
+    }
+    fn title(self, s: &str) -> String {
+        self.paint("1", s)
+    }
+    fn heading(self, s: &str) -> String {
+        self.paint("1;36", s)
+    }
+    fn today(self, s: &str) -> String {
+        self.paint("1;32", s)
+    }
+    fn warn(self, s: &str) -> String {
+        self.paint("33", s)
+    }
+    fn label(self, s: &str) -> String {
+        self.paint("35", s)
+    }
+    fn dish(self, s: &str) -> String {
+        self.paint("1", s)
+    }
+    fn desc(self, s: &str) -> String {
+        self.paint("3", s)
+    }
+    fn dim(self, s: &str) -> String {
+        self.paint("2", s)
+    }
+    fn price(self, s: &str) -> String {
+        self.paint("33", s)
+    }
+}
+
+/// A line of output made of styled pieces; the plain text is kept to align prices.
+#[derive(Default)]
+struct Line {
+    plain: String,
+    styled: String,
+}
+
+impl Line {
+    fn push(&mut self, text: &str, styled: String) -> &mut Self {
+        self.plain.push_str(text);
+        self.styled.push_str(&styled);
+        self
+    }
+    fn plain(&mut self, text: &str) -> &mut Self {
+        self.push(text, text.to_string())
+    }
+    /// "Name: description" with the name bold and the description italic.
+    fn dish(&mut self, text: &str, st: Style) -> &mut Self {
+        match text.split_once(": ") {
+            Some((name, desc)) => self
+                .push(name, st.dish(name))
+                .plain(": ")
+                .push(desc, st.desc(desc)),
+            None => self.push(text, st.dish(text)),
+        }
+    }
 }
 
 pub fn print(menu: &Menu, today: NaiveDate, opts: &PrintOptions) {
     let width = 72;
-    let title = menu.title.as_deref().unwrap_or("Mittagskarte");
+    let st = Style { on: opts.color };
+    let title = st.title(menu.title.as_deref().unwrap_or("Mittagskarte"));
     match (&menu.range_text, menu.range) {
-        (Some(t), Some((s, _))) => println!("{title} — {t} (KW {})", s.iso_week().week()),
+        (Some(t), Some((s, _))) => println!(
+            "{title} — {t} {}",
+            st.dim(&format!("(KW {})", s.iso_week().week()))
+        ),
         (Some(t), None) => println!("{title} — {t}"),
         _ => println!("{title}"),
     }
@@ -658,10 +735,13 @@ pub fn print(menu: &Menu, today: NaiveDate, opts: &PrintOptions) {
         if end < today {
             let monday = today - Days::new(u64::from(today.weekday().num_days_from_monday()));
             if end < monday {
-                println!("⚠ This menu is for a past week (no newer one published yet?).");
+                println!(
+                    "{}",
+                    st.warn("⚠ This menu is for a past week (no newer one published yet?).")
+                );
             }
         } else if start > today + Days::new(7) {
-            println!("⚠ This menu is for a future week.");
+            println!("{}", st.warn("⚠ This menu is for a future week."));
         }
     }
 
@@ -680,41 +760,43 @@ pub fn print(menu: &Menu, today: NaiveDate, opts: &PrintOptions) {
         };
         match menu.days.iter().find(|d| d.weekday == Some(wd)) {
             Some(day) => {
-                print_items("Vorspeise", &menu.starters, width);
-                print_day(menu, day, None, width);
+                print_items("Vorspeise", &menu.starters, width, st);
+                print_day(menu, day, None, width, st);
             }
             None => println!(
                 "\nNo lunch menu for today ({}).",
                 today.format("%a %d.%m.%Y")
             ),
         }
-        print_items("Dessert der Woche", &menu.dessert, width);
+        print_items("Dessert der Woche", &menu.dessert, width, st);
         if opts.all {
-            print_regulars(menu, width);
+            print_regulars(menu, width, st);
         }
         return;
     }
 
-    print_items("Vorspeise", &menu.starters, width);
+    print_items("Vorspeise", &menu.starters, width, st);
     for day in &menu.days {
-        print_day(menu, day, today_wd, width);
+        print_day(menu, day, today_wd, width, st);
     }
-    print_items("Dessert der Woche", &menu.dessert, width);
+    print_items("Dessert der Woche", &menu.dessert, width, st);
 
     if opts.all {
-        print_regulars(menu, width);
+        print_regulars(menu, width, st);
     }
 }
 
-fn print_regulars(menu: &Menu, width: usize) {
-    println!("\nKeine Lust aufs Menü?");
+fn print_regulars(menu: &Menu, width: usize, st: Style) {
+    println!("\n{}", st.title("Keine Lust aufs Menü?"));
     for (i, sec) in menu.regulars.iter().enumerate() {
         // Toppings are add-ons for the section before them (the bowls): nest them there.
         if i > 0 && sec.title.to_lowercase().starts_with("topping") {
-            println!("  {}:", sec.title);
+            println!("  {}", st.desc(&format!("{}:", sec.title)));
             for item in &sec.items {
                 let price = item.price.as_ref().map(|p| format!("+{p}"));
-                print_line(&format!("  {}", item.name), price.as_deref(), width);
+                let mut line = Line::default();
+                line.plain("  ").push(&item.name, st.dish(&item.name));
+                print_line(&line, price.as_deref(), width, st);
             }
             continue;
         }
@@ -730,11 +812,11 @@ fn print_regulars(menu: &Menu, width: usize) {
                 price: i.price.clone(),
             })
             .collect();
-        print_items(&sec.title, &items, width);
+        print_items(&sec.title, &items, width, st);
     }
 }
 
-fn print_day(menu: &Menu, day: &Day, today: Option<Weekday>, width: usize) {
+fn print_day(menu: &Menu, day: &Day, today: Option<Weekday>, width: usize, st: Style) {
     let date = match (menu.range, day.weekday) {
         (Some((start, _)), Some(wd)) => {
             let offset = wd
@@ -749,44 +831,42 @@ fn print_day(menu: &Menu, day: &Day, today: Option<Weekday>, width: usize) {
         let _ = write!(header, " {}", d.format("%d.%m."));
     }
     if today.is_some() && day.weekday == today {
-        header.push_str("  ◀ heute");
+        println!("\n{}  {}", st.heading(&header), st.today("◀ heute"));
+    } else {
+        println!("\n{}", st.heading(&header));
     }
-    println!("\n{header}");
     for item in &day.items {
-        let label = item
-            .label
-            .as_deref()
-            .map(|l| format!("{l}  "))
-            .unwrap_or_default();
-        print_line(
-            &format!("{label}{}", item.name),
-            item.price.as_deref(),
-            width,
-        );
+        let mut line = Line::default();
+        if let Some(l) = &item.label {
+            line.push(l, st.label(l)).plain("  ");
+        }
+        line.push(&item.name, st.dish(&item.name));
+        print_line(&line, item.price.as_deref(), width, st);
     }
 }
 
-fn print_items(title: &str, items: &[Item], width: usize) {
+fn print_items(title: &str, items: &[Item], width: usize, st: Style) {
     if items.is_empty() {
         return;
     }
     if !title.is_empty() {
-        println!("\n{title}");
+        println!("\n{}", st.heading(title));
     }
     for item in items {
-        print_line(&item.name, item.price.as_deref(), width);
+        let mut line = Line::default();
+        line.dish(&item.name, st);
+        print_line(&line, item.price.as_deref(), width, st);
     }
 }
 
-fn print_line(text: &str, price: Option<&str>, width: usize) {
-    let text = format!("  {text}");
+fn print_line(line: &Line, price: Option<&str>, width: usize, st: Style) {
     match price {
         Some(p) => {
-            let used = text.chars().count() + p.chars().count();
+            let used = 2 + line.plain.chars().count() + p.chars().count();
             let pad = width.saturating_sub(used).max(2);
-            println!("{text}{}{p}", " ".repeat(pad));
+            println!("  {}{}{}", line.styled, " ".repeat(pad), st.price(p));
         }
-        None => println!("{text}"),
+        None => println!("  {}", line.styled),
     }
 }
 

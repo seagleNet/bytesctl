@@ -80,7 +80,9 @@ bytesctl menu --all                        # plus seasonals, bowls and toppings
 ```
 
 The lunch menu PDF is found via the link on the bytes-chur.ch homepage; `--url <pdf>` or
-`--file <pdf>` override that, `--print-url` just prints the link.
+`--file <pdf>` override that, `--print-url` just prints the link. In a terminal the menu is
+shown with colors and bold/italic text; `--color never` (or `NO_COLOR=1`) turns that off,
+`--color always` keeps it when piping, e.g. into `less -R`.
 
 Every reservation is recorded in `~/.local/share/bytesctl/bookings.json` (respects
 `$XDG_DATA_HOME`) together with its cancellation secret, so you never need to keep the secret
@@ -179,6 +181,7 @@ salutation = "male"   # male | female | other | prefer-not-say
 [menu]
 all = true            # also show seasonals/bowls/toppings (override: --no-all)
 today = false         # only today's lunch (override: --week)
+color = "auto"        # auto | always | never (override: --color)
 ```
 
 With contact details in the config, `bytesctl book` alone books today at 11:45 for 2.

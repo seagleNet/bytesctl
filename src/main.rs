@@ -164,6 +164,33 @@ struct MenuArgs {
     /// Ignore the cached menu and fetch it from the website again
     #[arg(short, long, conflicts_with_all = ["url", "file"])]
     refresh: bool,
+    /// Colors and bold/italic text [default: config menu.color or "auto"]
+    #[arg(long, value_name = "WHEN")]
+    color: Option<ColorWhen>,
+}
+
+/// When to style the output with ANSI colors.
+#[derive(Debug, Clone, Copy, PartialEq, clap::ValueEnum, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ColorWhen {
+    /// Only when printing to a terminal and NO_COLOR is not set
+    Auto,
+    Always,
+    Never,
+}
+
+impl ColorWhen {
+    fn enabled(self) -> bool {
+        use std::io::IsTerminal;
+        match self {
+            Self::Always => true,
+            Self::Never => false,
+            Self::Auto => {
+                std::io::stdout().is_terminal()
+                    && std::env::var_os("NO_COLOR").is_none_or(|v| v.is_empty())
+            }
+        }
+    }
 }
 
 #[derive(Subcommand)]
@@ -556,7 +583,12 @@ fn menu_cmd(args: MenuArgs, cfg: &Config) -> Result<()> {
         file,
         print_url,
         refresh,
+        color,
     } = args;
+    let color = color
+        .or(cfg.menu.color)
+        .unwrap_or(ColorWhen::Auto)
+        .enabled();
     let today_only = !week && (today_flag || cfg.menu.today.unwrap_or(false));
     let all = !no_all && (all || cfg.menu.all.unwrap_or(false));
     let today = today();
@@ -577,7 +609,15 @@ fn menu_cmd(args: MenuArgs, cfg: &Config) -> Result<()> {
         return Ok(());
     }
     let parsed = menu::parse(&bytes, today)?;
-    menu::print(&parsed, today, &menu::PrintOptions { today_only, all });
+    menu::print(
+        &parsed,
+        today,
+        &menu::PrintOptions {
+            today_only,
+            all,
+            color,
+        },
+    );
     Ok(())
 }
 

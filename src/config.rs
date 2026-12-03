@@ -41,6 +41,8 @@ phone = ""
 all = false
 # Only show today's lunch instead of the whole week (override with --week)
 today = false
+# Colors and bold/italic text: "auto" (only in a terminal, honors NO_COLOR), "always" or "never"
+color = "auto"
 
 # More restaurants that take reservations through aleno. `url` is the page that embeds the
 # booking widget. Use them with --restaurant <name>. `bytesctl restaurants add` writes these
@@ -163,6 +165,7 @@ impl Config {
 pub struct MenuDefaults {
     pub all: Option<bool>,
     pub today: Option<bool>,
+    pub color: Option<crate::ColorWhen>,
 }
 
 #[derive(Debug, Default, Deserialize)]
