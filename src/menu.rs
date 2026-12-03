@@ -537,9 +537,12 @@ fn parse_regulars(rows: &[&Row], page_width: f64) -> Vec<Section> {
         300.0
     };
     let mut columns: [Vec<Section>; 2] = [vec![], vec![]];
+    // Whether the column's last item is a "Name:" still waiting for its description line.
+    // The description may come after the price when the PDF puts it slightly lower.
+    let mut awaiting_desc = [false; 2];
 
     for row in rows {
-        for (ci, col) in columns.iter_mut().enumerate() {
+        for ((ci, col), awaiting) in columns.iter_mut().enumerate().zip(&mut awaiting_desc) {
             let cells: Vec<&Cell> = row
                 .cells
                 .iter()
@@ -583,6 +586,14 @@ fn parse_regulars(rows: &[&Row], page_width: f64) -> Vec<Section> {
                     name: text.trim_end_matches(':').trim().to_string(),
                     price,
                 });
+                *awaiting = true;
+            } else if let Some(item) = sec.items.last_mut().filter(|_| *awaiting) {
+                // First description line of a "Name:" item, possibly after its price.
+                item.label = Some(text);
+                if price.is_some() {
+                    item.price = price;
+                }
+                *awaiting = false;
             } else if price.is_some()
                 && !sec
                     .items
@@ -590,6 +601,7 @@ fn parse_regulars(rows: &[&Row], page_width: f64) -> Vec<Section> {
                     .is_some_and(|i| i.price.is_none() && i.label.is_none())
             {
                 // Single-line "Name price" item (e.g. toppings).
+                *awaiting = false;
                 sec.items.push(Item {
                     label: None,
                     name: text,
@@ -816,6 +828,65 @@ mod tests {
                 "https://bytes-chur.ch/wp-content/uploads/2026/10/26_45KW_Bytes_Mittagskarte.pdf"
             ),
             (26, 45)
+        );
+    }
+
+    #[test]
+    fn regulars_description_after_price() {
+        let row = |cells: &[(f64, &str)]| Row {
+            cells: cells
+                .iter()
+                .map(|&(x, t)| Cell { x, text: t.into() })
+                .collect(),
+        };
+        let rows = [
+            row(&[(317.0, "Bytes Bowls")]),
+            row(&[(317.0, "Gerstensuppe:")]),
+            row(&[(317.0, "Bohnen – Speck"), (506.0, "16")]),
+            row(&[(317.0, "Veganer Stew:")]),
+            // The price sits slightly higher than the description in the PDF.
+            row(&[(506.0, "24")]),
+            row(&[(317.0, "Kichererbsen – Spinat")]),
+            row(&[(317.0, "Gulasch:")]),
+            row(&[(317.0, "Spätzli"), (506.0, "26")]),
+            row(&[(317.0, "Toppings")]),
+            row(&[(317.0, "Falafel 8.-")]),
+            row(&[(317.0, "Smoked Salmon 6.-")]),
+        ];
+        let refs: Vec<&Row> = rows.iter().collect();
+        let secs = parse_regulars(&refs, 600.0);
+        type Summary<'a> = Vec<(&'a str, Vec<(&'a str, Option<&'a str>, Option<&'a str>)>)>;
+        let summary: Summary = secs
+            .iter()
+            .map(|s| {
+                (
+                    s.title.as_str(),
+                    s.items
+                        .iter()
+                        .map(|i| (i.name.as_str(), i.label.as_deref(), i.price.as_deref()))
+                        .collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (
+                    "Bytes Bowls",
+                    vec![
+                        ("Gerstensuppe", Some("Bohnen – Speck"), Some("16")),
+                        ("Veganer Stew", Some("Kichererbsen – Spinat"), Some("24")),
+                        ("Gulasch", Some("Spätzli"), Some("26")),
+                    ]
+                ),
+                (
+                    "Toppings",
+                    vec![
+                        ("Falafel", None, Some("8")),
+                        ("Smoked Salmon", None, Some("6"))
+                    ]
+                ),
+            ]
         );
     }
 }
