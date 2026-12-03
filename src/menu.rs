@@ -655,7 +655,7 @@ struct Style {
 
 impl Style {
     fn paint(self, code: &str, s: &str) -> String {
-        if self.on && !s.is_empty() {
+        if self.on && !code.is_empty() && !s.is_empty() {
             format!("\x1b[{code}m{s}\x1b[0m")
         } else {
             s.to_string()
@@ -673,15 +673,6 @@ impl Style {
     fn warn(self, s: &str) -> String {
         self.paint("33", s)
     }
-    fn label(self, s: &str) -> String {
-        self.paint("35", s)
-    }
-    fn dish(self, s: &str) -> String {
-        self.paint("1", s)
-    }
-    fn desc(self, s: &str) -> String {
-        self.paint("3", s)
-    }
     fn dim(self, s: &str) -> String {
         self.paint("2", s)
     }
@@ -690,32 +681,44 @@ impl Style {
     }
 }
 
-/// A line of output made of styled pieces; the plain text is kept to align prices.
+const LABEL: &str = "35";
+const DISH: &str = "1";
+const DESC: &str = "3";
+
+/// A menu line made of styled pieces, laid out by [`print_line`].
 #[derive(Default)]
 struct Line {
-    plain: String,
-    styled: String,
+    /// Each character with its ANSI style code ("" for none).
+    chars: Vec<(char, &'static str)>,
+    /// Where wrapped continuation lines start (in characters), if not the default indent.
+    hang: Option<usize>,
 }
 
 impl Line {
-    fn push(&mut self, text: &str, styled: String) -> &mut Self {
-        self.plain.push_str(text);
-        self.styled.push_str(&styled);
+    fn push(&mut self, text: &str, code: &'static str) -> &mut Self {
+        self.chars.extend(text.chars().map(|c| (c, code)));
         self
     }
-    fn plain(&mut self, text: &str) -> &mut Self {
-        self.push(text, text.to_string())
+    /// Continuation lines start below this point.
+    fn hang_here(&mut self) -> &mut Self {
+        self.hang = Some(self.chars.len());
+        self
     }
     /// "Name: description" with the name bold and the description italic.
-    fn dish(&mut self, text: &str, st: Style) -> &mut Self {
+    fn dish(&mut self, text: &str) -> &mut Self {
         match text.split_once(": ") {
-            Some((name, desc)) => self
-                .push(name, st.dish(name))
-                .plain(": ")
-                .push(desc, st.desc(desc)),
-            None => self.push(text, st.dish(text)),
+            Some((name, desc)) => self.push(name, DISH).push(": ", "").push(desc, DESC),
+            None => self.push(text, DISH),
         }
     }
+}
+
+/// Paint styled characters, one escape sequence per run of the same style.
+fn render(chars: &[(char, &'static str)], st: Style) -> String {
+    chars
+        .chunk_by(|a, b| a.1 == b.1)
+        .map(|run| st.paint(run[0].1, &run.iter().map(|c| c.0).collect::<String>()))
+        .collect()
 }
 
 pub fn print(menu: &Menu, today: NaiveDate, opts: &PrintOptions) {
@@ -791,11 +794,11 @@ fn print_regulars(menu: &Menu, width: usize, st: Style) {
     for (i, sec) in menu.regulars.iter().enumerate() {
         // Toppings are add-ons for the section before them (the bowls): nest them there.
         if i > 0 && sec.title.to_lowercase().starts_with("topping") {
-            println!("  {}", st.desc(&format!("{}:", sec.title)));
+            println!("  {}", st.paint(DESC, &format!("{}:", sec.title)));
             for item in &sec.items {
                 let price = item.price.as_ref().map(|p| format!("+{p}"));
                 let mut line = Line::default();
-                line.plain("  ").push(&item.name, st.dish(&item.name));
+                line.push("  ", "").hang_here().push(&item.name, DISH);
                 print_line(&line, price.as_deref(), width, st);
             }
             continue;
@@ -838,9 +841,9 @@ fn print_day(menu: &Menu, day: &Day, today: Option<Weekday>, width: usize, st: S
     for item in &day.items {
         let mut line = Line::default();
         if let Some(l) = &item.label {
-            line.push(l, st.label(l)).plain("  ");
+            line.push(l, LABEL).push("  ", "").hang_here();
         }
-        line.push(&item.name, st.dish(&item.name));
+        line.push(&item.name, DISH);
         print_line(&line, item.price.as_deref(), width, st);
     }
 }
@@ -854,20 +857,72 @@ fn print_items(title: &str, items: &[Item], width: usize, st: Style) {
     }
     for item in items {
         let mut line = Line::default();
-        line.dish(&item.name, st);
+        line.dish(&item.name);
         print_line(&line, item.price.as_deref(), width, st);
     }
 }
 
+/// Print an indented line with its price right-aligned at `width`. Text that would run into
+/// the price column is wrapped at spaces onto continuation lines below the line's hang point.
 fn print_line(line: &Line, price: Option<&str>, width: usize, st: Style) {
-    match price {
-        Some(p) => {
-            let used = 2 + line.plain.chars().count() + p.chars().count();
-            let pad = width.saturating_sub(used).max(2);
-            println!("  {}{}{}", line.styled, " ".repeat(pad), st.price(p));
-        }
-        None => println!("  {}", line.styled),
+    for row in format_line(line, price, width, st) {
+        println!("{row}");
     }
+}
+
+fn format_line(line: &Line, price: Option<&str>, width: usize, st: Style) -> Vec<String> {
+    const INDENT: usize = 2;
+    const GAP: usize = 2;
+    let price_len = price.map_or(0, |p| p.chars().count() + GAP);
+    let max = width.saturating_sub(INDENT + price_len).max(20);
+    let hang = line.hang.unwrap_or(2).min(max / 2);
+
+    // Greedy word wrap; each row is a range of `line.chars`.
+    let mut rows: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    let mut spaces: Vec<usize> = Vec::new();
+    for (i, &(c, _)) in line.chars.iter().enumerate() {
+        if c == ' ' {
+            spaces.push(i);
+        }
+        let offset = if rows.is_empty() { 0 } else { hang };
+        if offset + i - start >= max
+            && c != ' '
+            && let Some(&sp) = spaces.last().filter(|&&sp| sp > start)
+        {
+            // Keep a "–" separator with the word after it rather than at the end of the row.
+            let sp = match spaces.len() {
+                n if n >= 2 && sp == spaces[n - 2] + 2 && spaces[n - 2] > start => {
+                    if line.chars[sp - 1].0 == '–' {
+                        spaces[n - 2]
+                    } else {
+                        sp
+                    }
+                }
+                _ => sp,
+            };
+            rows.push((start, sp));
+            start = sp + 1;
+            spaces.clear();
+        }
+    }
+    rows.push((start, line.chars.len()));
+
+    rows.iter()
+        .enumerate()
+        .map(|(n, &(a, b))| {
+            let text = render(&line.chars[a..b], st);
+            match price.filter(|_| n == 0) {
+                Some(p) => {
+                    let used = INDENT + (b - a) + p.chars().count();
+                    let pad = width.saturating_sub(used).max(GAP);
+                    format!("  {text}{}{}", " ".repeat(pad), st.price(p))
+                }
+                None if n == 0 => format!("  {text}"),
+                None => format!("  {}{text}", " ".repeat(hang)),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -976,6 +1031,30 @@ mod tests {
                     ]
                 ),
             ]
+        );
+    }
+
+    #[test]
+    fn long_lines_wrap_before_the_price_column() {
+        let mut line = Line::default();
+        line.push("Menü 1", LABEL).push("  ", "").hang_here().push(
+            "Älpler Makkaroni – Speck – Käse – Zwiebel – Kartoffel – Apfelmus",
+            DISH,
+        );
+        let rows = format_line(&line, Some("25"), 72, Style { on: false });
+        assert_eq!(
+            rows,
+            [
+                "  Menü 1  Älpler Makkaroni – Speck – Käse – Zwiebel – Kartoffel       25",
+                "          – Apfelmus",
+            ]
+        );
+
+        let mut short = Line::default();
+        short.dish("Tagessuppe: Frag gerne");
+        assert_eq!(
+            format_line(&short, Some("8"), 40, Style { on: true }),
+            ["  \x1b[1mTagessuppe\x1b[0m: \x1b[3mFrag gerne\x1b[0m               \x1b[33m8\x1b[0m"]
         );
     }
 }
